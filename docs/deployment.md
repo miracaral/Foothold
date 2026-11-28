@@ -40,6 +40,36 @@ $ curl -s -X POST -H 'Content-Type: application/json' \
 The command was written to Oracle and returned with its database id (`w1`). The health output above was captured
 before `/health` details were turned off; it now returns only `UP` / `DOWN`.
 
+## Network policy check (28 November 2026)
+
+`kubectl port-forward` reaches pods through the kubelet, so the end-to-end check above says nothing about the network
+policies. To test them, I started two short-lived busybox pods in the `foothold` namespace (both meeting Pod Security
+`restricted`): `probe-unlabeled`, and `probe-client` with the label `foothold-client: "true"`. Targets were addressed by
+IP, because default-deny also blocks DNS for unlabeled pods.
+
+| From | To | Before the fix | After the fix |
+| --- | --- | --- | --- |
+| `probe-unlabeled` | API service, port 80 | `wget: download timed out` | `wget: download timed out` |
+| `probe-unlabeled` | Oracle pod, port 1521 | blocked | blocked |
+| `probe-client` | API service, port 80 | `wget: download timed out` | `{"status":"UP"}` |
+| `probe-client` | Oracle pod, port 1521 | not tested | blocked |
+
+The third row was a bug: the API's ingress rule allowed labeled clients, but default-deny also covers **egress**, and no
+policy let those clients send traffic, so they could not reach the API either. The fix is the `client-egress` policy in
+[`k8s/30-network-policy.yaml`](../k8s/30-network-policy.yaml), which lets labeled clients reach only the API on 8080 and
+cluster DNS. A connection needs both the sender's egress and the receiver's ingress to allow it.
+
+Hubble (`hubble observe --namespace foothold --verdict DROPPED`) showed where each failed connection was stopped. The
+labeled client's attempt before the fix was dropped on its own egress, not at the API:
+
+```
+Nov 28 21:26:53.072: foothold/probe-client:55972 (ID:2633) <> foothold/foothold-api-7fdbf59669-lnxbg:8080 (ID:11527) policy-verdict:none EGRESS DENIED (TCP Flags: SYN)
+Nov 28 21:26:53.072: foothold/probe-client:55972 (ID:2633) <> foothold/foothold-api-7fdbf59669-lnxbg:8080 (ID:11527) Policy denied DROPPED (TCP Flags: SYN)
+```
+
+The unlabeled pod's connections to the API and to Oracle, and the labeled pod's connection to Oracle after the fix,
+were dropped the same way.
+
 ## Problems found while deploying
 
 | Symptom | Cause | Fix |
