@@ -64,3 +64,34 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
+---
+# Default-deny also blocks egress, so labeled clients need their own rule to reach the API (and DNS).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: client-egress
+  namespace: foothold
+spec:
+  podSelector:
+    matchLabels:
+      foothold-client: "true"
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: foothold-api
+      ports:
+        - port: 8080
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
